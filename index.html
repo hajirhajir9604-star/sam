@@ -212,6 +212,7 @@
 
       <!-- Backup & Restore Footer -->
       <div class="p-4 border-t border-emerald-700/60 bg-emerald-950/30 space-y-2">
+        <p class="info-simpan text-[11px] text-emerald-200 mb-2"></p>
         <p class="text-[11px] text-emerald-300/90 font-medium flex items-center gap-1.5">
           <i class="fa-solid fa-shield-halved"></i> Backup & Pindah Perangkat
         </p>
@@ -255,6 +256,7 @@
 
         <!-- ==================== TAB 1: DASHBOARD ==================== -->
         <section id="tab-dashboard" class="tab-section space-y-6">
+<p class="info-simpan lg:hidden text-xs text-slate-500"></p>
           <!-- Hero Banner -->
           <div class="bg-gradient-to-br from-emerald-800 via-emerald-700 to-teal-700 rounded-3xl p-6 sm:p-8 text-white shadow-lg relative overflow-hidden">
             <div class="relative z-10 flex flex-col md:flex-row md:items-center justify-between gap-6">
@@ -1786,6 +1788,78 @@
     let currentKkPhotoDataUrl = '';
     let kkExtractedCandidates = [];
 
+    // ==================== PENYIMPANAN IndexedDB ====================
+    const DB_NAME = 'mi_nurul_huda_db', DB_STORE = 'data';
+    let db = null, dbReady = false, writing = false, dirty = false;
+
+    function openDB() {
+      return new Promise((res, rej) => {
+        const r = indexedDB.open(DB_NAME, 1);
+        r.onupgradeneeded = () => r.result.createObjectStore(DB_STORE);
+        r.onsuccess = () => res(r.result);
+        r.onerror = () => rej(r.error);
+      });
+    }
+    function dbGet() {
+      return new Promise((res, rej) => {
+        const r = db.transaction(DB_STORE).objectStore(DB_STORE).get(STORAGE_KEY);
+        r.onsuccess = () => res(r.result);
+        r.onerror = () => rej(r.error);
+      });
+    }
+    function dbPut(value) {
+      return new Promise((res, rej) => {
+        const t = db.transaction(DB_STORE, 'readwrite');
+        t.objectStore(DB_STORE).put(value, STORAGE_KEY);
+        t.oncomplete = () => res();
+        t.onabort = () => rej(t.error);
+      });
+    }
+    // Menyimpan data terbaru; perubahan beruntun digabung agar tetap ringan
+    async function persist() {
+      if (!dbReady) return;
+      dirty = true;
+      if (writing) return;
+      writing = true;
+      try {
+        while (dirty) { dirty = false; await dbPut(appData); }
+        showUsage();
+      } catch (e) {
+        console.error(e);
+        showToast('GAGAL MENYIMPAN! Segera klik Backup, lalu periksa ruang penyimpanan perangkat.', 'error');
+      } finally { writing = false; }
+    }
+    async function showUsage() {
+      if (!navigator.storage || !navigator.storage.estimate) return;
+      const { usage, quota } = await navigator.storage.estimate();
+      const mb = n => (n / 1048576).toLocaleString('id-ID', { maximumFractionDigits: 1 });
+      document.querySelectorAll('.info-simpan').forEach(x => x.textContent = `Penyimpanan terpakai ${mb(usage)} MB dari sekitar ${mb(quota)} MB`);
+    }
+    async function initStorage() {
+      const cover = document.createElement('div');
+      cover.style.cssText = 'position:fixed;inset:0;z-index:9999;background:#fff;color:#065f46;display:flex;align-items:center;justify-content:center;text-align:center;padding:24px;font-weight:600';
+      cover.textContent = 'Memuat data...';
+      document.body.appendChild(cover);
+      try {
+        db = await openDB();
+        const stored = await dbGet();
+        if (stored) appData = stored;
+        else if (localStorage.getItem(STORAGE_KEY)) {
+          JSON.parse(localStorage.getItem(STORAGE_KEY)); // data lama rusak: jangan dipindahkan
+          await dbPut(appData); // pindahkan data lama; salinan lama tidak dihapus
+        }
+        dbReady = true;
+        cover.remove();
+        if (navigator.storage && navigator.storage.persist) navigator.storage.persist();
+        const last = Number(localStorage.getItem('mi_backup_terakhir') || 0);
+        if (stored && Date.now() - last > 30 * 86400000) showToast('Sudah waktunya Backup data (minimal sebulan sekali).', 'info');
+      } catch (e) {
+        console.error(e);
+        cover.textContent = 'Data tidak dapat dibuka. Jangan hapus data browser. Tutup tab lain, lalu muat ulang halaman (bukan mode penyamaran).';
+        throw e;
+      }
+    }
+
     function loadData() {
       try {
         const raw = localStorage.getItem(STORAGE_KEY);
@@ -1840,7 +1914,7 @@
 
     function saveData() {
       try {
-        localStorage.setItem(STORAGE_KEY, JSON.stringify(appData));
+        persist();
         updateAllUI();
       } catch (e) {
         showToast('Penyimpanan penuh! Hapus beberapa foto lama atau lakukan Backup JSON.', 'error');
@@ -1887,7 +1961,7 @@
       };
     }
 
-    // Image Compressor Helper (keeps localStorage light & fast)
+    // Kompres gambar agar penyimpanan hemat
     function compressImageFile(file, maxWidth = 1100, quality = 0.78) {
       return new Promise((resolve, reject) => {
         const reader = new FileReader();
@@ -1921,8 +1995,8 @@
           compressImageFile(file, 1000, 0.78).then(resolve).catch(reject);
           return;
         }
-        if (file.size > 2.5 * 1024 * 1024) {
-          reject(new Error('Ukuran file dokumen maksimal 2.5 MB agar penyimpanan tetap lancar.'));
+        if (file.size > 10 * 1024 * 1024) {
+          reject(new Error('Ukuran file dokumen maksimal 10 MB agar penyimpanan tetap lancar.'));
           return;
         }
         const reader = new FileReader();
@@ -2527,7 +2601,7 @@
           name
         });
         currentlyChecked.push(name);
-        localStorage.setItem(STORAGE_KEY, JSON.stringify(appData));
+        persist();
         renderMapelBarsAndDropdowns();
         showToast(`Mapel "${name}" ditambahkan & otomatis dicentang!`);
       } else {
@@ -3763,7 +3837,7 @@ Ekstrak informasi berikut dalam format JSON yang terstruktur:
       if (next === '') delete appData.attendance[ymKey][cellKey];
       else appData.attendance[ymKey][cellKey] = next;
 
-      localStorage.setItem(STORAGE_KEY, JSON.stringify(appData));
+      persist();
       renderAttendanceSheet();
     }
 
@@ -3780,7 +3854,7 @@ Ekstrak informasi berikut dalam format JSON yang terstruktur:
         appData.attendance[ymKey][`${target}_${s.id}_${day}`] = '✓';
       });
 
-      localStorage.setItem(STORAGE_KEY, JSON.stringify(appData));
+      persist();
       renderAttendanceSheet();
       showToast(`Seluruh daftar pada Tanggal ${day} berhasil dicontreng Hadir (✓)!`);
     }
@@ -4435,6 +4509,7 @@ Ekstrak informasi berikut dalam format JSON yang terstruktur:
       a.click();
       document.body.removeChild(a);
       URL.revokeObjectURL(url);
+      localStorage.setItem('mi_backup_terakhir', Date.now());
       showToast('File Backup JSON berhasil didownload!');
     }
 
@@ -4483,12 +4558,19 @@ Ekstrak informasi berikut dalam format JSON yang terstruktur:
     }
 
     // Initialize App on Load
-    window.addEventListener('DOMContentLoaded', () => {
+    window.addEventListener('DOMContentLoaded', async () => {
+      await initStorage();
       const now = new Date();
       document.getElementById('absen-month').value = String(now.getMonth());
       document.getElementById('absen-year').value = String(now.getFullYear());
       document.getElementById('act-date').value = now.toISOString().slice(0, 10);
       updateAllUI();
+      // Segarkan pilihan mapel di Modul Ajar dengan mapel tersimpan
+      const pm = document.querySelector('.m-mapel');
+      if (pm) (appData.subjects || []).forEach(x => {
+        if (![...pm.options].some(o => o.text === x.name)) pm.add(new Option(x.name));
+      });
+      showUsage();
     });
   </script>
 <script>
@@ -4572,7 +4654,7 @@ const cur={};
 const el=(k,c)=>document.querySelector(`#tab-${k} .${c}`);
 const clean=h=>{const d=new DOMParser().parseFromString(h,'text/html');d.querySelectorAll('script,iframe,object,embed').forEach(x=>x.remove());d.querySelectorAll('*').forEach(x=>[...x.attributes].forEach(a=>{if(/^on/i.test(a.name)||/javascript:/i.test(a.value))x.removeAttribute(a.name)}));return d.body.innerHTML;};
 const get=k=>list(k).find(d=>d.id===cur[k]);
-const store=()=>{try{localStorage.setItem(STORAGE_KEY,JSON.stringify(appData));return true}catch(e){showToast('Penyimpanan penuh, dokumen belum tersimpan.','error');return false}};
+const store=()=>{try{persist();return true}catch(e){showToast('Penyimpanan penuh, dokumen belum tersimpan.','error');return false}};
 function render(k){
   const l=list(k); if(!get(k))cur[k]=l[0]&&l[0].id;
   const d=get(k);
@@ -4657,7 +4739,7 @@ window.dokAksi=function(k,a){
   e.dispatchEvent(new Event('input'));
   const list=appData.dokumen.modul, d=list[0];
   d.judul=[jenis.value.startsWith('RPP')?'RPP':'Modul',!pm.hidden&&v('.m-mapel'),kelas,v('.m-materi')].filter(Boolean).join(' - ');
-  localStorage.setItem(STORAGE_KEY,JSON.stringify(appData));
+  persist();
   const o=document.querySelector('#tab-modul .pilih').selectedOptions[0];o.textContent=d.judul;
 };
 })();
